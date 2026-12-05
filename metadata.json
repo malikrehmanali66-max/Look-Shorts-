@@ -1,0 +1,6 @@
+{
+  "name": "Look Shorts",
+  "description": "A dark-themed vertical short-video social app with Firebase Authentication, real-time feed interactions, and calibrated Gemini Decision 1 content triage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
