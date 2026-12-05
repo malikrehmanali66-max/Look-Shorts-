@@ -1,7 +1,7 @@
 import { Bell, Heart, MessageCircle, UserPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { markNotificationRead } from '../services/firestoreService';
-import { NotificationItem } from '../types';
+import { NotificationItem, ProfileTarget } from '../types';
 import { Avatar } from './Avatar';
 
 function formatRelative(ms: number): string {
@@ -17,9 +17,11 @@ function formatRelative(ms: number): string {
 export function InboxView({
   notifications,
   onOpenShort,
+  onOpenProfile,
 }: {
   notifications: NotificationItem[];
   onOpenShort: (shortId: string) => void;
+  onOpenProfile: (target: ProfileTarget) => void;
 }) {
   const [filter, setFilter] = useState<'all' | 'like' | 'comment' | 'follow'>('all');
 
@@ -95,19 +97,47 @@ export function InboxView({
           </div>
         ) : (
           <div className="divide-y divide-white/10 rounded-2xl bg-[#111216] border border-white/10 overflow-hidden">
-            {filtered.map((n) => (
+            {filtered.map((n) => {
+              const openActor = () => {
+                if (!n.read) void markNotificationRead(n.id);
+                onOpenProfile({
+                  uid: n.actorId,
+                  name: n.actorName,
+                  handle: '',
+                  avatar: n.actorAvatar,
+                  isStarter: false,
+                });
+              };
+              return (
               <button
                 key={n.id}
                 type="button"
                 onClick={() => {
                   if (!n.read) void markNotificationRead(n.id);
                   if (n.shortId) onOpenShort(n.shortId);
+                  else openActor();
                 }}
                 className={`w-full px-5 py-4 flex items-center gap-4 text-left transition-colors hover:bg-[#171820] ${
                   !n.read ? 'bg-[#16151C]' : ''
                 }`}
               >
-                <div className="relative">
+                <div
+                  className="relative"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Open ${n.actorName} profile`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openActor();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openActor();
+                    }
+                  }}
+                >
                   <Avatar name={n.actorName} src={n.actorAvatar} size="md" />
                   <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[#070709] border border-white/15 flex items-center justify-center">
                     {n.type === 'like' ? (
@@ -129,7 +159,8 @@ export function InboxView({
                   <span className="text-[11px] font-semibold text-[#FE2C55] shrink-0">New</span>
                 )}
               </button>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
