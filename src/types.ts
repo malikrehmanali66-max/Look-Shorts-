@@ -106,3 +106,12 @@ export interface CommentModerationResult {
   sentiment: CommentSentiment;
   sentimentConfidence: number;
 }
+
+/** Identifies a creator whose profile page should be opened. */
+export interface ProfileTarget {
+  uid: string;
+  name: string;
+  handle: string;
+  avatar: string;
+  isStarter: boolean;
+}

@@ -2,7 +2,7 @@ import { Loader2, Send, ShieldAlert, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { moderateCommentWithDecisions } from '../services/decisionsService';
 import { addCommentToShort, fetchCommentsForFirestoreShort } from '../services/firestoreService';
-import { BLUEPRINT_LIMITS, CommentItem, ShortItem, UserProfile } from '../types';
+import { BLUEPRINT_LIMITS, CommentItem, ProfileTarget, ShortItem, UserProfile } from '../types';
 import { Avatar } from './Avatar';
 
 const SENTIMENT_LABELS: Record<string, string> = {
@@ -28,12 +28,14 @@ export function CommentsDrawer({
   starterComments,
   onClose,
   onCommentAdded,
+  onOpenProfile,
 }: {
   short: ShortItem;
   profile: UserProfile;
   starterComments: CommentItem[];
   onClose: () => void;
   onCommentAdded: (shortId: string, comment: CommentItem) => void;
+  onOpenProfile: (target: ProfileTarget) => void;
 }) {
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -75,8 +77,13 @@ export function CommentsDrawer({
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const mod = await moderateCommentWithDecisions(trimmed, short.title);
-      if (!mod.allowed) {
+      // If the safety service itself is unreachable, still save the comment
+      // rather than losing it; an explicit "not allowed" verdict still blocks.
+      const mod = await moderateCommentWithDecisions(trimmed, short.title).catch((err) => {
+        console.warn('Comment moderation unavailable, saving without it.', err);
+        return null;
+      });
+      if (mod && !mod.allowed) {
         setErrorMsg(
           `Blocked by community safety check (${Math.round(mod.safetyProbability * 100)}% safe score). Please keep comments respectful.`,
         );
@@ -84,12 +91,13 @@ export function CommentsDrawer({
         return;
       }
 
-      const saved = await addCommentToShort(profile, short, trimmed, mod.sentiment);
+      const saved = await addCommentToShort(profile, short, trimmed, mod?.sentiment ?? 'other');
       setComments((prev) => [saved, ...prev]);
       onCommentAdded(short.id, saved);
       setText('');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to post comment.');
+      console.error(err);
+      setErrorMsg('Could not post your comment. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -133,12 +141,34 @@ export function CommentsDrawer({
               <p className="text-xs text-zinc-500">Be the first to share a note on this short.</p>
             </div>
           ) : (
-            comments.map((c) => (
+            comments.map((c) => {
+              const openAuthor = () =>
+                onOpenProfile({
+                  uid: c.authorId,
+                  name: c.authorId === profile.uid ? profile.displayName : c.authorName,
+                  handle: c.authorId === profile.uid ? profile.handle : '',
+                  avatar: c.authorAvatar,
+                  isStarter: false,
+                });
+              return (
               <div key={c.id} className="flex items-start gap-3">
-                <Avatar name={c.authorName} src={c.authorAvatar} size="sm" />
+                <button
+                  type="button"
+                  onClick={openAuthor}
+                  aria-label={`Open ${c.authorName} profile`}
+                  className="shrink-0 rounded-full"
+                >
+                  <Avatar name={c.authorName} src={c.authorAvatar} size="sm" />
+                </button>
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center gap-2 text-xs text-zinc-400">
-                    <span className="font-semibold text-zinc-200 truncate">{c.authorName}</span>
+                    <button
+                      type="button"
+                      onClick={openAuthor}
+                      className="font-semibold text-zinc-200 truncate hover:underline"
+                    >
+                      {c.authorName}
+                    </button>
                     <span aria-hidden="true">·</span>
                     <span className="shrink-0">{SENTIMENT_LABELS[c.sentiment] || 'Note'}</span>
                     <span aria-hidden="true">·</span>
@@ -147,7 +177,8 @@ export function CommentsDrawer({
                   <p className="text-sm text-zinc-100 leading-relaxed break-words">{c.text}</p>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 

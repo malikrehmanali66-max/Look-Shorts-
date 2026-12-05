@@ -5,9 +5,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   Timestamp,
@@ -112,6 +112,27 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
   }
 }
 
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      uid: data.uid ?? uid,
+      displayName: data.displayName ?? 'Creator',
+      handle: data.handle ?? '',
+      bio: data.bio ?? '',
+      avatarUrl: data.avatarUrl ?? '',
+      isPublicProfile: Boolean(data.isPublicProfile),
+      followersCount: Number(data.followersCount ?? 0),
+      followingCount: Number(data.followingCount ?? 0),
+      likesCount: Number(data.likesCount ?? 0),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+}
+
 export async function updateUserProfile(
   uid: string,
   updates: { displayName: string; handle: string; bio: string },
@@ -152,8 +173,7 @@ export function subscribePublishedShorts(
   const q = query(
     collection(db, path),
     where('safetyPass', '==', true),
-    orderBy('createdAt', 'desc'),
-    limit(30),
+    limit(100),
   );
 
   return onSnapshot(
@@ -184,6 +204,7 @@ export function subscribePublishedShorts(
           createdAtMs: toMillis(data.createdAt),
         };
       });
+      items.sort((a, b) => b.createdAtMs - a.createdAtMs);
       onData(items);
     },
     (error) => {
@@ -345,7 +366,7 @@ export async function toggleLikeShort(
     if (currentlyLiked) {
       batch.delete(likeRef);
       batch.update(shortRef, {
-        likesCount: Math.max(0, short.likesCount - 1),
+        likesCount: increment(-1),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -355,7 +376,7 @@ export async function toggleLikeShort(
         createdAt: serverTimestamp(),
       });
       batch.update(shortRef, {
-        likesCount: short.likesCount + 1,
+        likesCount: increment(1),
         updatedAt: serverTimestamp(),
       });
       if (short.authorId !== profile.uid) {
@@ -421,15 +442,15 @@ export async function toggleFollowCreator(
 
     if (currentlyFollowing) {
       batch.delete(followRef);
-      if (mySnap.exists()) {
+      if (mySnap.exists() && Number(mySnap.data().followingCount ?? 0) > 0) {
         batch.update(myUserRef, {
-          followingCount: Math.max(0, Number(mySnap.data().followingCount ?? 1) - 1),
+          followingCount: increment(-1),
           updatedAt: serverTimestamp(),
         });
       }
-      if (targetSnap.exists()) {
+      if (targetSnap.exists() && Number(targetSnap.data().followersCount ?? 0) > 0) {
         batch.update(targetUserRef, {
-          followersCount: Math.max(0, Number(targetSnap.data().followersCount ?? 1) - 1),
+          followersCount: increment(-1),
           updatedAt: serverTimestamp(),
         });
       }
@@ -441,13 +462,13 @@ export async function toggleFollowCreator(
       });
       if (mySnap.exists()) {
         batch.update(myUserRef, {
-          followingCount: Number(mySnap.data().followingCount ?? 0) + 1,
+          followingCount: increment(1),
           updatedAt: serverTimestamp(),
         });
       }
       if (targetSnap.exists()) {
         batch.update(targetUserRef, {
-          followersCount: Number(targetSnap.data().followersCount ?? 0) + 1,
+          followersCount: increment(1),
           updatedAt: serverTimestamp(),
         });
       }
@@ -477,11 +498,10 @@ export async function fetchCommentsForFirestoreShort(shortId: string): Promise<C
     const q = query(
       collection(db, path),
       where('shortId', '==', shortId),
-      orderBy('createdAt', 'desc'),
-      limit(50),
+      limit(100),
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const list = snap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -494,6 +514,7 @@ export async function fetchCommentsForFirestoreShort(shortId: string): Promise<C
         createdAtMs: toMillis(data.createdAt),
       };
     });
+    return list.sort((a, b) => b.createdAtMs - a.createdAtMs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -549,7 +570,7 @@ export async function addCommentToShort(
       createdAt: serverTimestamp(),
     });
     batch.update(shortRef, {
-      commentsCount: short.commentsCount + 1,
+      commentsCount: increment(1),
       updatedAt: serverTimestamp(),
     });
     if (short.authorId !== profile.uid) {
@@ -588,7 +609,7 @@ export async function recordShareShort(short: ShortItem): Promise<void> {
   const shortRef = doc(db, 'shorts', short.id);
   try {
     await updateDoc(shortRef, {
-      sharesCount: short.sharesCount + 1,
+      sharesCount: increment(1),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -604,8 +625,7 @@ export function subscribeNotifications(
   const q = query(
     collection(db, path),
     where('recipientId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(40),
+    limit(100),
   );
   return onSnapshot(
     q,
@@ -626,7 +646,8 @@ export function subscribeNotifications(
           createdAtMs: toMillis(data.createdAt),
         };
       });
-      onData(list);
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list.slice(0, 40));
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, path);

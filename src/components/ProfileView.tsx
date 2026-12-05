@@ -1,5 +1,5 @@
 import { signOut } from 'firebase/auth';
-import { Edit3, Heart, LogOut, Play, X } from 'lucide-react';
+import { ArrowLeft, Check, Edit3, Heart, Loader2, LogOut, Play, Plus, X } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import { auth } from '../firebase';
 import { updateUserProfile } from '../services/firestoreService';
@@ -14,6 +14,7 @@ export function ProfileView({
   followedCount,
   onProfileUpdated,
   onSelectShort,
+  visitor,
 }: {
   profile: UserProfile;
   email: string | null;
@@ -22,7 +23,15 @@ export function ProfileView({
   followedCount: number;
   onProfileUpdated: (updated: UserProfile) => void;
   onSelectShort: (shortId: string) => void;
+  /** Set when showing another creator's profile instead of the signed-in user's own. */
+  visitor?: {
+    isFollowing: boolean;
+    loading: boolean;
+    onToggleFollow: () => void;
+    onBack: () => void;
+  };
 }) {
+  const isOwnProfile = !visitor;
   const [tab, setTab] = useState<'posts' | 'liked'>('posts');
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState(profile.displayName);
@@ -46,7 +55,7 @@ export function ProfileView({
     [myShorts],
   );
 
-  const displayedList = tab === 'posts' ? myShorts : likedShorts;
+  const displayedList = tab === 'posts' || !isOwnProfile ? myShorts : likedShorts;
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +84,17 @@ export function ProfileView({
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-8 pt-6 pb-24 md:pb-10">
       <div className="max-w-4xl mx-auto space-y-8">
+        {visitor && (
+          <button
+            type="button"
+            onClick={visitor.onBack}
+            aria-label="Go back"
+            className="min-w-[40px] min-h-[40px] -mb-4 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
+
         {/* Profile Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-6 border-b border-white/10">
           <div className="flex items-center gap-5">
@@ -85,12 +105,32 @@ export function ProfileView({
               </h1>
               <p className="text-sm text-zinc-400">
                 @{profile.handle}
-                {email ? ` · ${email}` : ''}
+                {isOwnProfile && email ? ` · ${email}` : ''}
               </p>
-              <p className="text-sm text-zinc-300 max-w-md">{profile.bio}</p>
+              {visitor?.loading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-zinc-500" />
+              ) : (
+                profile.bio && <p className="text-sm text-zinc-300 max-w-md">{profile.bio}</p>
+              )}
             </div>
           </div>
 
+          {visitor ? (
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={visitor.onToggleFollow}
+                className={`min-h-[44px] px-5 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap ${
+                  visitor.isFollowing
+                    ? 'bg-[#111216] border border-white/10 text-zinc-200 hover:bg-[#191A22]'
+                    : 'bg-[#FE2C55] text-white hover:bg-[#ff3d63]'
+                }`}
+              >
+                {visitor.isFollowing ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                <span>{visitor.isFollowing ? 'Following' : 'Follow'}</span>
+              </button>
+            </div>
+          ) : (
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
@@ -114,13 +154,14 @@ export function ProfileView({
               <span>Sign Out</span>
             </button>
           </div>
+          )}
         </div>
 
         {/* Metrics Strip */}
         <div className="grid grid-cols-3 gap-4 max-w-md">
           <div>
             <p className="text-xl font-bold text-white font-mono-nums">
-              {Math.max(profile.followingCount, followedCount)}
+              {isOwnProfile ? Math.max(profile.followingCount, followedCount) : profile.followingCount}
             </p>
             <p className="text-xs text-zinc-400">Following</p>
           </div>
@@ -135,7 +176,7 @@ export function ProfileView({
         </div>
 
         {/* Edit Profile Form */}
-        {editing && (
+        {isOwnProfile && editing && (
           <form
             onSubmit={handleSaveProfile}
             className="rounded-2xl bg-[#111216] border border-white/10 p-5 space-y-4"
@@ -233,8 +274,9 @@ export function ProfileView({
                   : 'border-transparent text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              My Shorts ({myShorts.length})
+              {isOwnProfile ? 'My Shorts' : 'Shorts'} ({myShorts.length})
             </button>
+            {isOwnProfile && (
             <button
               type="button"
               onClick={() => setTab('liked')}
@@ -246,17 +288,20 @@ export function ProfileView({
             >
               Liked ({likedShorts.length})
             </button>
+            )}
           </div>
 
           {displayedList.length === 0 ? (
             <div className="py-14 text-center rounded-2xl bg-[#111216] border border-white/10 space-y-1">
               <p className="text-sm font-semibold text-white">
-                {tab === 'posts' ? 'No published shorts yet' : 'No liked shorts yet'}
+                {tab === 'posts' || !isOwnProfile ? 'No published shorts yet' : 'No liked shorts yet'}
               </p>
               <p className="text-xs text-zinc-400">
-                {tab === 'posts'
-                  ? 'Tap Upload in the navigation bar to publish your first vertical clip.'
-                  : 'Tap the heart button on any short in the feed to save it here.'}
+                {!isOwnProfile
+                  ? `@${profile.handle} hasn't posted any shorts yet.`
+                  : tab === 'posts'
+                    ? 'Tap Upload in the navigation bar to publish your first vertical clip.'
+                    : 'Tap the heart button on any short in the feed to save it here.'}
               </p>
             </div>
           ) : (

@@ -1,14 +1,16 @@
 import { Heart, Play, Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { SHORT_CATEGORIES, ShortItem } from '../types';
+import { ProfileTarget, SHORT_CATEGORIES, ShortItem } from '../types';
 import { Avatar } from './Avatar';
 
 export function SearchView({
   shorts,
   onSelectShort,
+  onOpenProfile,
 }: {
   shorts: ShortItem[];
   onSelectShort: (shortId: string) => void;
+  onOpenProfile: (target: ProfileTarget) => void;
 }) {
   const [queryText, setQueryText] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -130,7 +132,35 @@ export function SearchView({
                     {item.title}
                   </p>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div
+                      className="flex items-center gap-1.5 min-w-0 hover:text-white"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Open @${item.authorHandle} profile`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenProfile({
+                          uid: item.authorId,
+                          name: item.authorName,
+                          handle: item.authorHandle,
+                          avatar: item.authorAvatar,
+                          isStarter: item.source === 'starter',
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenProfile({
+                            uid: item.authorId,
+                            name: item.authorName,
+                            handle: item.authorHandle,
+                            avatar: item.authorAvatar,
+                            isStarter: item.source === 'starter',
+                          });
+                        }
+                      }}
+                    >
                       <Avatar name={item.authorName} src={item.authorAvatar} size="sm" className="w-5 h-5 text-[10px]" />
                       <span className="truncate">@{item.authorHandle}</span>
                     </div>

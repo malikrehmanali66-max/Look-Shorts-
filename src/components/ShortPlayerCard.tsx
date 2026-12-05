@@ -34,6 +34,7 @@ export function ShortPlayerCard({
   onOpenComments,
   onShare,
   onOpenDecisionCheck,
+  onOpenProfile,
 }: {
   short: ShortItem;
   isActive: boolean;
@@ -47,6 +48,7 @@ export function ShortPlayerCard({
   onOpenComments: () => void;
   onShare: () => void;
   onOpenDecisionCheck: () => void;
+  onOpenProfile: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -235,7 +237,14 @@ export function ShortPlayerCard({
       <div className="absolute right-3 bottom-20 md:bottom-6 z-20 flex flex-col items-center gap-4">
         {/* Creator Avatar + Follow */}
         <div className="relative mb-1">
-          <Avatar name={short.authorName} src={short.authorAvatar} size="lg" />
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            aria-label={`Open @${short.authorHandle} profile`}
+            className="block rounded-full"
+          >
+            <Avatar name={short.authorName} src={short.authorAvatar} size="lg" />
+          </button>
           {!isOwnPost && (
             <button
               type="button"
@@ -313,7 +322,13 @@ export function ShortPlayerCard({
       {/* Bottom Left Metadata Overlay (Unboxed Typography) */}
       <div className="absolute left-4 right-20 bottom-20 md:bottom-6 z-20 space-y-2">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="text-sm font-bold text-white drop-shadow">@{short.authorHandle}</span>
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="text-sm font-bold text-white drop-shadow hover:underline"
+          >
+            @{short.authorHandle}
+          </button>
           {!isOwnPost && (
             <button
               type="button"

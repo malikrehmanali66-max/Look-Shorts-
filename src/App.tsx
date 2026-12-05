@@ -19,6 +19,7 @@ import { InboxView } from './components/InboxView';
 import { LookShortsLogo } from './components/LookShortsLogo';
 import { ProfileView } from './components/ProfileView';
 import { SearchView } from './components/SearchView';
+import { ShareSheet } from './components/ShareSheet';
 import { ShortPlayerCard } from './components/ShortPlayerCard';
 import { UploadView } from './components/UploadView';
 import { STARTER_SHORTS } from './data/starterShorts';
@@ -26,6 +27,7 @@ import { auth } from './firebase';
 import {
   checkFirestoreShortLiked,
   ensureUserProfile,
+  fetchUserProfile,
   loadUserInteractions,
   recordShareShort,
   subscribeNotifications,
@@ -33,7 +35,14 @@ import {
   toggleFollowCreator,
   toggleLikeShort,
 } from './services/firestoreService';
-import { CommentItem, NavTab, NotificationItem, ShortItem, UserProfile } from './types';
+import {
+  CommentItem,
+  NavTab,
+  NotificationItem,
+  ProfileTarget,
+  ShortItem,
+  UserProfile,
+} from './types';
 
 function LookShortsApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -64,9 +73,20 @@ function LookShortsApp() {
   const [activeShortIndex, setActiveShortIndex] = useState(0);
   const [commentsShortId, setCommentsShortId] = useState<string | null>(null);
   const [decisionShortId, setDecisionShortId] = useState<string | null>(null);
+  const [shareShortId, setShareShortId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  // Another creator's profile currently being viewed (null = normal tab content)
+  const [viewedCreator, setViewedCreator] = useState<ProfileTarget | null>(null);
+  const [creatorProfile, setCreatorProfile] = useState<UserProfile | null>(null);
+  const [creatorLoading, setCreatorLoading] = useState(false);
+
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const checkedLikeIdsRef = useRef<Set<string>>(new Set());
+  const viewedCreatorUidRef = useRef<string | null>(null);
+  const pendingDeepLinkRef = useRef<string | null>(
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('short') : null,
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -118,12 +138,21 @@ function LookShortsApp() {
     };
   }, [authReady, uid]);
 
-  // Check liked status for Firestore shorts on load
+  // Check liked status for Firestore shorts the first time each one loads.
+  // Re-checking on every snapshot would race with in-flight like writes and
+  // flip the heart back off.
+  useEffect(() => {
+    checkedLikeIdsRef.current = new Set();
+  }, [uid]);
+
   useEffect(() => {
     if (!uid || firestoreShorts.length === 0) return;
+    const unchecked = firestoreShorts.filter((s) => !checkedLikeIdsRef.current.has(s.id));
+    if (unchecked.length === 0) return;
+    unchecked.forEach((s) => checkedLikeIdsRef.current.add(s.id));
     let cancelled = false;
     Promise.all(
-      firestoreShorts.map(async (s) => ({
+      unchecked.map(async (s) => ({
         id: s.id,
         liked: await checkFirestoreShortLiked(uid, s.id),
       })),
@@ -139,7 +168,9 @@ function LookShortsApp() {
           return next;
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        unchecked.forEach((s) => checkedLikeIdsRef.current.delete(s.id));
+      });
     return () => {
       cancelled = true;
     };
@@ -153,7 +184,7 @@ function LookShortsApp() {
     }));
     const enhancedStarter = STARTER_SHORTS.map((s) => ({
       ...s,
-      likesCount: Math.max(0, s.likesCount + (starterInteractions.likeDelta[s.id] || 0)),
+      likesCount: s.likesCount + (likedIds.has(s.id) ? 1 : 0),
       commentsCount: Math.max(
         0,
         s.commentsCount +
@@ -163,7 +194,7 @@ function LookShortsApp() {
       sharesCount: Math.max(0, s.sharesCount + (starterInteractions.shareDelta[s.id] || 0)),
     }));
     return [...enhancedFirestore, ...enhancedStarter];
-  }, [firestoreShorts, localVideoMap, starterInteractions]);
+  }, [firestoreShorts, likedIds, localVideoMap, starterInteractions]);
 
   const feedShorts = useMemo(() => {
     if (feedMode === 'following') {
@@ -182,6 +213,10 @@ function LookShortsApp() {
     () => allShorts.find((s) => s.id === decisionShortId) ?? null,
     [allShorts, decisionShortId],
   );
+  const shareShort = useMemo(
+    () => allShorts.find((s) => s.id === shareShortId) ?? null,
+    [allShorts, shareShortId],
+  );
 
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -189,6 +224,7 @@ function LookShortsApp() {
   );
 
   const jumpToShort = (shortId: string) => {
+    setViewedCreator(null);
     setFeedMode('foryou');
     setActiveTab('home');
     const idx = allShorts.findIndex((s) => s.id === shortId);
@@ -203,6 +239,40 @@ function LookShortsApp() {
     }
   };
 
+  // Open a short shared via link (/?short=<id>) once it is available
+  useEffect(() => {
+    const target = pendingDeepLinkRef.current;
+    if (!target || !profile) return;
+    if (!allShorts.some((s) => s.id === target)) return;
+    pendingDeepLinkRef.current = null;
+    jumpToShort(target);
+    window.history.replaceState(null, '', window.location.pathname);
+  });
+
+  const openProfile = (target: ProfileTarget) => {
+    setCommentsShortId(null);
+    setDecisionShortId(null);
+    if (profile && target.uid === profile.uid) {
+      setViewedCreator(null);
+      setActiveTab('profile');
+      return;
+    }
+    viewedCreatorUidRef.current = target.uid;
+    setViewedCreator(target);
+    setCreatorProfile(null);
+    if (target.isStarter) {
+      setCreatorLoading(false);
+      return;
+    }
+    setCreatorLoading(true);
+    fetchUserProfile(target.uid)
+      .then((prof) => {
+        if (viewedCreatorUidRef.current === target.uid) setCreatorProfile(prof);
+      })
+      .catch((err) => console.error(err))
+      .finally(() => setCreatorLoading(false));
+  };
+
   const scrollStep = (dir: -1 | 1) => {
     const container = feedScrollRef.current;
     if (!container) return;
@@ -213,7 +283,8 @@ function LookShortsApp() {
 
   // Keyboard arrow navigation on Home Feed
   useEffect(() => {
-    if (activeTab !== 'home' || commentsShortId || decisionShortId) return;
+    if (activeTab !== 'home' || viewedCreator || commentsShortId || decisionShortId || shareShortId)
+      return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -230,63 +301,72 @@ function LookShortsApp() {
   const handleToggleLike = async (short: ShortItem) => {
     if (!profile) return;
     const currentlyLiked = likedIds.has(short.id);
-    setLikedIds((prev) => {
-      const next = new Set(prev);
-      if (currentlyLiked) next.delete(short.id);
-      else next.add(short.id);
-      return next;
-    });
-    if (short.source === 'starter') {
-      setStarterInteractions((prev) => ({
-        ...prev,
-        likeDelta: {
-          ...prev.likeDelta,
-          [short.id]: (prev.likeDelta[short.id] || 0) + (currentlyLiked ? -1 : 1),
-        },
-      }));
-    }
+    const setLiked = (liked: boolean) =>
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (liked) next.add(short.id);
+        else next.delete(short.id);
+        return next;
+      });
+    setLiked(!currentlyLiked);
     try {
       await toggleLikeShort(profile, short, currentlyLiked);
     } catch (err) {
       console.error(err);
+      setLiked(currentlyLiked);
+      showToast('Could not save your like. Please try again.');
     }
   };
 
-  const handleToggleFollow = async (short: ShortItem) => {
-    if (!profile || short.authorId === profile.uid) return;
-    const currentlyFollowing = followedIds.has(short.authorId);
-    setFollowedIds((prev) => {
-      const next = new Set(prev);
-      if (currentlyFollowing) next.delete(short.authorId);
-      else next.add(short.authorId);
-      return next;
-    });
-    showToast(
-      currentlyFollowing ? `Unfollowed @${short.authorHandle}` : `Following @${short.authorHandle}`,
-    );
-    try {
-      await toggleFollowCreator(
-        profile,
-        short.authorId,
-        short.source === 'starter',
-        currentlyFollowing,
+  const handleToggleFollow = async (target: { uid: string; handle: string; isStarter: boolean }) => {
+    if (!profile || target.uid === profile.uid) return;
+    const currentlyFollowing = followedIds.has(target.uid);
+    const applyFollow = (following: boolean) => {
+      setFollowedIds((prev) => {
+        const next = new Set(prev);
+        if (following) next.add(target.uid);
+        else next.delete(target.uid);
+        return next;
+      });
+      setCreatorProfile((prev) =>
+        prev && prev.uid === target.uid
+          ? {
+              ...prev,
+              followersCount: Math.max(0, prev.followersCount + (following ? 1 : -1)),
+            }
+          : prev,
       );
+    };
+    applyFollow(!currentlyFollowing);
+    const label = target.handle ? `@${target.handle}` : 'creator';
+    showToast(currentlyFollowing ? `Unfollowed ${label}` : `Following ${label}`);
+    try {
+      await toggleFollowCreator(profile, target.uid, target.isStarter, currentlyFollowing);
     } catch (err) {
       console.error(err);
+      applyFollow(currentlyFollowing);
+      showToast('Could not save follow. Please try again.');
     }
   };
 
-  const handleShare = async (short: ShortItem) => {
-    const shareUrl = `${window.location.origin}/?short=${encodeURIComponent(short.id)}`;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
-      }
-      showToast('Short link copied to clipboard');
-    } catch {
-      showToast('Ready to share');
-    }
+  const followTargetFromShort = (short: ShortItem) => ({
+    uid: short.authorId,
+    handle: short.authorHandle,
+    isStarter: short.source === 'starter',
+  });
 
+  const profileTargetFromShort = (short: ShortItem): ProfileTarget => ({
+    uid: short.authorId,
+    name: short.authorName,
+    handle: short.authorHandle,
+    avatar: short.authorAvatar,
+    isStarter: short.source === 'starter',
+  });
+
+  const buildShareUrl = (short: ShortItem) =>
+    `${window.location.origin}/?short=${encodeURIComponent(short.id)}`;
+
+  const recordShare = (short: ShortItem) => {
     if (short.source === 'starter') {
       setStarterInteractions((prev) => ({
         ...prev,
@@ -298,6 +378,35 @@ function LookShortsApp() {
     } else {
       void recordShareShort(short).catch(() => {});
     }
+  };
+
+  const handleShare = async (short: ShortItem) => {
+    const shareUrl = buildShareUrl(short);
+    const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const shareData = {
+      title: short.title,
+      text: `${short.title} — watch @${short.authorHandle} on Look Shorts`,
+      url: shareUrl,
+    };
+
+    // On phones, open the device's native share sheet (WhatsApp, Facebook, Copy Link, ...)
+    if (
+      isTouchDevice &&
+      typeof navigator.share === 'function' &&
+      (!navigator.canShare || navigator.canShare(shareData))
+    ) {
+      try {
+        await navigator.share(shareData);
+        recordShare(short);
+        return;
+      } catch (err) {
+        // User dismissed the sheet: nothing else to do
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
+    // Desktop or unsupported browsers: show the in-app share sheet
+    setShareShortId(short.id);
   };
 
   if (!authReady) {
@@ -342,7 +451,10 @@ function LookShortsApp() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    setViewedCreator(null);
+                    setActiveTab(item.id);
+                  }}
                   className={`w-full min-h-[46px] px-3.5 rounded-xl flex items-center justify-between text-sm font-semibold transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#171820] text-[#FE2C55]'
@@ -365,7 +477,10 @@ function LookShortsApp() {
         {/* Bottom Creator Card */}
         <button
           type="button"
-          onClick={() => setActiveTab('profile')}
+          onClick={() => {
+            setViewedCreator(null);
+            setActiveTab('profile');
+          }}
           className="w-full p-2.5 rounded-xl bg-[#12131A] border border-white/10 flex items-center gap-3 text-left hover:bg-[#181922] transition-colors"
         >
           <Avatar name={profile.displayName} src={profile.avatarUrl} size="sm" />
@@ -378,7 +493,55 @@ function LookShortsApp() {
 
       {/* Main Content Stage */}
       <main className="flex-1 h-full relative flex overflow-hidden">
-        {activeTab === 'home' && (
+        {viewedCreator && (
+          <div className="flex-1 h-full overflow-hidden">
+            <ProfileView
+              key={viewedCreator.uid}
+              profile={
+                creatorProfile ?? {
+                  uid: viewedCreator.uid,
+                  displayName: viewedCreator.name || 'Creator',
+                  handle:
+                    viewedCreator.handle ||
+                    allShorts.find((s) => s.authorId === viewedCreator.uid)?.authorHandle ||
+                    'creator',
+                  bio: '',
+                  avatarUrl: viewedCreator.avatar,
+                  isPublicProfile: true,
+                  followersCount: viewedCreator.isStarter && followedIds.has(viewedCreator.uid) ? 1 : 0,
+                  followingCount: 0,
+                  likesCount: 0,
+                }
+              }
+              email={null}
+              shorts={allShorts}
+              likedIds={likedIds}
+              followedCount={0}
+              onProfileUpdated={() => {}}
+              onSelectShort={jumpToShort}
+              visitor={{
+                isFollowing: followedIds.has(viewedCreator.uid),
+                loading: creatorLoading,
+                onToggleFollow: () =>
+                  void handleToggleFollow({
+                    uid: viewedCreator.uid,
+                    handle: creatorProfile?.handle || viewedCreator.handle,
+                    isStarter: viewedCreator.isStarter,
+                  }),
+                onBack: () => {
+                  setViewedCreator(null);
+                  // Feed remounts on return: restore the short the user was watching
+                  window.setTimeout(() => {
+                    const container = feedScrollRef.current;
+                    if (container) container.scrollTo({ top: activeShortIndex * container.clientHeight });
+                  }, 0);
+                },
+              }}
+            />
+          </div>
+        )}
+
+        {!viewedCreator && activeTab === 'home' && (
           <div className="flex-1 h-full flex items-center justify-center relative bg-[#070709]">
             {/* Top Feed Mode Switcher */}
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/10">
@@ -437,10 +600,11 @@ function LookShortsApp() {
                     muted={muted}
                     onToggleMute={() => setMuted((m) => !m)}
                     onToggleLike={() => void handleToggleLike(short)}
-                    onToggleFollow={() => void handleToggleFollow(short)}
+                    onToggleFollow={() => void handleToggleFollow(followTargetFromShort(short))}
                     onOpenComments={() => setCommentsShortId(short.id)}
                     onShare={() => void handleShare(short)}
                     onOpenDecisionCheck={() => setDecisionShortId(short.id)}
+                    onOpenProfile={() => openProfile(profileTargetFromShort(short))}
                   />
                 </div>
               ))}
@@ -470,13 +634,13 @@ function LookShortsApp() {
           </div>
         )}
 
-        {activeTab === 'search' && (
+        {!viewedCreator && activeTab === 'search' && (
           <div className="flex-1 h-full overflow-hidden">
-            <SearchView shorts={allShorts} onSelectShort={jumpToShort} />
+            <SearchView shorts={allShorts} onSelectShort={jumpToShort} onOpenProfile={openProfile} />
           </div>
         )}
 
-        {activeTab === 'upload' && (
+        {!viewedCreator && activeTab === 'upload' && (
           <div className="flex-1 h-full overflow-hidden">
             <UploadView
               profile={profile}
@@ -493,15 +657,20 @@ function LookShortsApp() {
           </div>
         )}
 
-        {activeTab === 'inbox' && (
+        {!viewedCreator && activeTab === 'inbox' && (
           <div className="flex-1 h-full overflow-hidden">
-            <InboxView notifications={notifications} onOpenShort={jumpToShort} />
+            <InboxView
+              notifications={notifications}
+              onOpenShort={jumpToShort}
+              onOpenProfile={openProfile}
+            />
           </div>
         )}
 
-        {activeTab === 'profile' && (
+        {!viewedCreator && activeTab === 'profile' && (
           <div className="flex-1 h-full overflow-hidden">
             <ProfileView
+              key="own-profile"
               profile={profile}
               email={firebaseUser.email}
               shorts={allShorts}
@@ -520,6 +689,7 @@ function LookShortsApp() {
             profile={profile}
             starterComments={starterInteractions.commentsByShort[commentsShort.id] ?? []}
             onClose={() => setCommentsShortId(null)}
+            onOpenProfile={openProfile}
             onCommentAdded={(shortId, newComment) => {
               if (commentsShort.source === 'starter') {
                 setStarterInteractions((prev) => ({
@@ -540,6 +710,19 @@ function LookShortsApp() {
         <DecisionPanel short={decisionShort} onClose={() => setDecisionShortId(null)} />
       )}
 
+      {/* Share Sheet (desktop / browsers without native sharing) */}
+      {shareShort && (
+        <ShareSheet
+          short={shareShort}
+          shareUrl={buildShareUrl(shareShort)}
+          onShared={(target) => {
+            recordShare(shareShort);
+            if (target === 'copy') showToast('Short link copied to clipboard');
+          }}
+          onClose={() => setShareShortId(null)}
+        />
+      )}
+
       {/* Mobile Bottom Navigation Bar (5 destinations, compact <= 15% height) */}
       <nav
         aria-label="Bottom navigation"
@@ -553,7 +736,10 @@ function LookShortsApp() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                    setViewedCreator(null);
+                    setActiveTab(item.id);
+                  }}
               className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 relative transition-colors ${
                 active ? 'text-[#FE2C55]' : 'text-zinc-400 hover:text-zinc-200'
               }`}
